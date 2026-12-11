@@ -1,13 +1,17 @@
 import pytest
 
 from stranger.utils import (
+    annotate_locus,
     decompose_var,
     format_allele_counts,
     format_info_value,
     get_exhu_allele_counts,
     get_repeat_info,
     get_trgt_allele_counts,
+    get_sample_locus_status,
     get_trgt_repeat_res,
+    is_recessive,
+    merge_allele_counts,
     parse_repeat_file,
 )
 
@@ -380,3 +384,113 @@ def test_get_repeat_info_info_values():
     assert repeat_data["HGNCId"] == "4851"
     # AND the status is still computed from the catalog
     assert repeat_data["most_severe_repeat_string"] == "full_mutation"
+
+
+@pytest.mark.parametrize(
+    "inheritance_mode, expected",
+    [
+        ("AR", True),
+        (["AR", "AR"], True),
+        # X-linked recessive loci are assessed as dominant, e.g. FMR1 in a female
+        ("XR", False),
+        (["AR", "XR"], False),
+        ("AD", False),
+        (["AD", "AR"], False),
+        ("AD/AR", False),
+        (None, False),
+        ("", False),
+    ],
+)
+def test_is_recessive(inheritance_mode, expected):
+    """Test that a locus is recessive only if all its inheritance modes are recessive"""
+    assert is_recessive(inheritance_mode) is expected
+
+
+@pytest.mark.parametrize(
+    "counts, recessive, expected",
+    [
+        # dominant: the most severe allele, missing if a normal locus can't be confirmed
+        ([5, 5], False, "normal"),
+        ([5, 20], False, "pre_mutation"),
+        ([5, 40], False, "full_mutation"),
+        ([5, None], False, "missing"),
+        ([40, None], False, "full_mutation"),
+        ([None, None], False, "missing"),
+        ([5], False, "normal"),
+        ([None], False, "missing"),
+        # recessive: both alleles must be expanded
+        ([5, 5], True, "normal"),
+        ([5, 40], True, "carrier"),
+        ([5, 20], True, "carrier"),
+        ([20, 40], True, "pre_mutation"),
+        ([40, 40], True, "full_mutation"),
+        ([5, None], True, "normal"),
+        ([40, None], True, "full_mutation"),
+        ([None, None], True, "missing"),
+        # a single expected allele, e.g. chrX in a male, is enough
+        ([40], True, "full_mutation"),
+        ([None], True, "missing"),
+    ],
+)
+def test_get_sample_locus_status(counts, recessive, expected):
+    """Test the locus status of a sample, with NormalMax 10 and PathologicMin 30"""
+    assert get_sample_locus_status(counts, 10, 30, recessive) == expected
+
+
+def test_merge_allele_counts():
+    """Test that the GT alleles of a sample are merged over the rows of a locus"""
+    # GIVEN a 1/2 call split into 1/. and ./1, and a sample with no call on either row
+    rows = [[[25, None], [None, None]], [[None, 60], [None, None]]]
+
+    # WHEN merging the rows
+    merged = merge_allele_counts(rows)
+
+    # THEN the first sample has both alleles, and the second none
+    assert merged == [[25, 60], [None, None]]
+
+
+def test_annotate_locus():
+    """Test that all rows of a locus get the locus status, reason, and sample statuses"""
+    # GIVEN two rows of a dominant locus, a 1/2 full mutation carrier and a sample without call
+    rows = []
+    for counts in ([[25, None], [None, None]], [[None, 60], [None, None]]):
+        variant_info = {
+            "info_dict": {"RankScore": "fam:30"},
+            "FORMAT": "GT:STR_PMC",
+            "format_dicts": [{"GT": "./."}, {"GT": "./."}],
+        }
+        repeat_data = {"lower": 10, "upper": 30, "recessive": False, "allele_counts": counts}
+        rows.append((variant_info, repeat_data))
+
+    # WHEN annotating the locus
+    annotate_locus(rows, ["child", "mother"])
+
+    # THEN both rows get the locus status of the most severe sample, and its RankScore
+    for variant_info, _ in rows:
+        info = variant_info["info_dict"]
+        assert info["STR_LOCUS_STATUS"] == "full_mutation"
+        assert info["RankScore"] == "fam:30"
+        # AND the samples that are not normal are listed
+        assert info["STR_LOCUS_REASON"] == (
+            "child%20full_mutation%2C%202%20of%202%20alleles%20called,"
+            "mother%20missing%2C%200%20of%202%20alleles%20called"
+        )
+        # AND each sample has its own status and number of called alleles
+        assert variant_info["FORMAT"] == "GT:STR_PMC:STR_SAMPLE_STATUS:STR_ALLELES_CALLED"
+        assert [fd["STR_SAMPLE_STATUS"] for fd in variant_info["format_dicts"]] == [
+            "full_mutation",
+            "missing",
+        ]
+        assert [fd["STR_ALLELES_CALLED"] for fd in variant_info["format_dicts"]] == ["2", "0"]
+
+
+def test_get_sample_locus_status_xr_female():
+    """Test that a female with one expanded allele at an XR locus keeps the expansion status"""
+    # GIVEN FMR1, an X-linked recessive locus, and a female with a normal and a premutation allele
+    recessive = is_recessive("XR")
+
+    # WHEN getting her locus status, with NormalMax 55 and PathologicMin 200
+    status = get_sample_locus_status([30, 90], 55, 200, recessive)
+
+    # THEN the premutation is kept for triage, rather than given as carrier
+    assert status == "pre_mutation"

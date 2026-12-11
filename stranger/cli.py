@@ -15,11 +15,13 @@ from stranger.constants import ANNOTATE_REPEAT_KEYS
 from stranger.resources import repeats_json_path
 from stranger.utils import (
     add_allele_counts_format,
+    annotate_locus,
     decompose_var,
     get_format_dicts,
     get_format_numbers,
     get_individual_index,
     get_info_dict,
+    get_repeat_id,
     get_repeat_info,
     get_variant_line,
     parse_repeat_file,
@@ -165,7 +167,47 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
         "in GT order, used for STR_STATUS. Only motifs in PathologicStruc are counted. "
         '. for a missing allele">'
     )
+    stranger_headers.extend(
+        [
+            (
+                '##INFO=<ID=STR_LOCUS_STATUS,Number=1,Type=String,Description="Repeat locus '
+                "status for the case, from all rows of the locus. The most severe of the sample "
+                "statuses in STR_SAMPLE_STATUS. Alternatives in [normal, carrier, missing, "
+                'pre_mutation, full_mutation]">'
+            ),
+            (
+                '##INFO=<ID=STR_LOCUS_REASON,Number=.,Type=String,Description="Samples with a '
+                "locus status other than normal, with their status and number of called alleles. "
+                'Percent-encoded">'
+            ),
+            (
+                '##FORMAT=<ID=STR_SAMPLE_STATUS,Number=1,Type=String,Description="Repeat locus '
+                "status of the sample, from all rows of the locus. missing if a normal locus "
+                "cannot be confirmed because GT alleles are not called, carrier for one expanded "
+                'allele at a recessive locus">'
+            ),
+            (
+                '##FORMAT=<ID=STR_ALLELES_CALLED,Number=1,Type=Integer,Description="Number of GT '
+                'alleles of the sample called at the repeat locus, from all rows of the locus">'
+            ),
+        ]
+    )
     format_numbers = {}
+    individual_index = None
+    locus_rows = []
+
+    def write_rows(rows):
+        """Write rows, after adding the locus status to the rows of one locus"""
+        sample_names = header_info[individual_index:] if individual_index else []
+        counted_rows = [
+            (row, data) for row, data in rows if data and data.get("allele_counts") is not None
+        ]
+        if counted_rows and sample_names:
+            annotate_locus(counted_rows, sample_names)
+        for row, _ in rows:
+            if row.get("format_dicts"):
+                update_decomposed_variant_format_fields(row, header_info, individual_index)
+            click.echo(get_variant_line(row, header_info))
 
     if vcf.endswith(".gz"):
         LOG.info("Vcf is zipped")
@@ -193,7 +235,6 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
 
         variant_infos = [variant_info]
 
-        individual_index = None
         if "FORMAT" in header_info:
             individual_index = get_individual_index(header_info)
             variant_info["format_dicts"] = get_format_dicts(
@@ -224,7 +265,17 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
                 if repeat_data.get("allele_counts") is not None:
                     add_allele_counts_format(variant_info, repeat_data["allele_counts"])
 
-            if variant_info.get("format_dicts"):
-                update_decomposed_variant_format_fields(variant_info, header_info, individual_index)
+            # Rows of a locus are adjacent in a sorted VCF. Hold them until the locus ends, to
+            # give them a status from all of them.
+            locus = None
+            if repeat_data:
+                locus = (variant_info["CHROM"], get_repeat_id(variant_info, repeat_information))
+            if locus_rows and (locus is None or locus != locus_rows[0][2]):
+                write_rows([(row, data) for row, data, _ in locus_rows])
+                locus_rows = []
+            if locus is None:
+                write_rows([(variant_info, repeat_data)])
+            else:
+                locus_rows.append((variant_info, repeat_data, locus))
 
-            click.echo(get_variant_line(variant_info, header_info))
+    write_rows([(row, data) for row, data, _ in locus_rows])

@@ -138,7 +138,7 @@ def test_stranger_exhu_allele_counts(vcf_path):
         if "STR_STATUS" not in record[7]:
             continue
         format_fields = record[8].split(":")
-        assert format_fields[-1] == "STR_PMC"
+        assert "STR_PMC" in format_fields
         for sample_column in record[9:]:
             sample = dict(zip(format_fields, sample_column.split(":")))
             gts = sample["GT"].replace("|", "/").split("/")
@@ -148,3 +148,86 @@ def test_stranger_exhu_allele_counts(vcf_path):
                 counts = sample["STR_PMC"].split(",")
                 assert len(counts) == len(gts)
                 assert [count == "." for count in counts] == [allele == "." for allele in gts]
+
+
+EXHU_FAMILY_VCF = """##fileformat=VCFv4.1
+##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">
+##INFO=<ID=REF,Number=1,Type=Integer,Description="Reference copy number">
+##INFO=<ID=RU,Number=1,Type=String,Description="Repeat unit in the reference orientation">
+##INFO=<ID=REPID,Number=1,Type=String,Description="Repeat identifier">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=REPCN,Number=1,Type=String,Description="Number of repeat units spanned by the allele">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tchild\tmother\tfather
+4\t100\t.\tC\t<STR12>\t.\tPASS\tEND=160;REF=20;RU=CAG;REPID=DOM\tGT:REPCN\t1/.:.\t./.:.\t0/0:20/20
+4\t100\t.\tC\t<STR40>\t.\tPASS\tEND=160;REF=20;RU=CAG;REPID=DOM\tGT:REPCN\t./1:.\t./.:.\t./.:.
+5\t100\t.\tC\t<STR80>\t.\tPASS\tEND=160;REF=8;RU=GAA;REPID=REC\tGT:REPCN\t0/1:8/80\t0/0:8/8\t./.:./.
+"""
+
+FAMILY_CATALOG = [
+    {
+        "LocusId": "DOM",
+        "ReferenceRegion": "4:100-160",
+        "NormalMax": 26,
+        "PathologicMin": 36,
+        "InheritanceMode": "AD",
+    },
+    {
+        "LocusId": "REC",
+        "ReferenceRegion": "5:100-160",
+        "NormalMax": 33,
+        "PathologicMin": 66,
+        "InheritanceMode": "AR",
+    },
+]
+
+
+def test_stranger_locus_status(tmp_path):
+    """Test the locus status of a family, over the split rows of each locus"""
+    # GIVEN a family where the child has a dominant 1/2 expansion split over two rows, the mother
+    # has no call there, and the child carries a recessive expansion where the father has no call
+    vcf_file = tmp_path / "family.vcf"
+    vcf_file.write_text(EXHU_FAMILY_VCF)
+    repeats_file = tmp_path / "catalog.json"
+    repeats_file.write_text(json.dumps(FAMILY_CATALOG))
+
+    # WHEN annotating it
+    runner = CliRunner()
+    result = runner.invoke(cli, ["-f", str(repeats_file), "-i", "fam", str(vcf_file)])
+    assert result.exit_code == 0
+
+    lines = result.output.splitlines()
+    for header_id in ("STR_LOCUS_STATUS", "STR_LOCUS_REASON"):
+        assert any(line.startswith(f"##INFO=<ID={header_id},") for line in lines)
+    for header_id in ("STR_SAMPLE_STATUS", "STR_ALLELES_CALLED"):
+        assert any(line.startswith(f"##FORMAT=<ID={header_id},") for line in lines)
+
+    records = vcf_records(lines)
+    assert len(records) == 3
+    infos = [dict(entry.split("=", 1) for entry in record[7].split(";")) for record in records]
+    samples = [
+        [dict(zip(record[8].split(":"), column.split(":"))) for column in record[9:]]
+        for record in records
+    ]
+
+    # THEN both rows of the dominant locus are a full mutation, also the row with the normal allele
+    assert [info["STR_STATUS"] for info in infos[:2]] == ["normal", "full_mutation"]
+    assert [info["STR_LOCUS_STATUS"] for info in infos[:2]] == ["full_mutation"] * 2
+    assert [info["RankScore"] for info in infos[:2]] == ["fam:30"] * 2
+    # AND the child has both alleles called over the two rows, and the mother none
+    for row_samples in samples[:2]:
+        assert [sample["STR_SAMPLE_STATUS"] for sample in row_samples] == [
+            "full_mutation",
+            "missing",
+            "normal",
+        ]
+        assert [sample["STR_ALLELES_CALLED"] for sample in row_samples] == ["2", "0", "2"]
+
+    # THEN the recessive locus is ranked from the missing father, above the child carrier
+    assert infos[2]["STR_STATUS"] == "full_mutation"
+    assert infos[2]["STR_LOCUS_STATUS"] == "missing"
+    assert infos[2]["RankScore"] == "fam:15"
+    assert [sample["STR_SAMPLE_STATUS"] for sample in samples[2]] == [
+        "carrier",
+        "normal",
+        "missing",
+    ]

@@ -6,7 +6,12 @@ from urllib.parse import quote
 
 import yaml
 
-from stranger.constants import ANNOTATE_REPEAT_KEYS, RANK_SCORE
+from stranger.constants import (
+    ANNOTATE_REPEAT_KEYS,
+    LOCUS_RANK_SCORE,
+    RANK_SCORE,
+    RECESSIVE_INHERITANCE_MODES,
+)
 
 NUM = re.compile(r"\d+")
 
@@ -235,8 +240,8 @@ def get_repeat_info(variant_info: dict, repeat_info: dict) -> dict:
             count for sample_counts in allele_counts for count in sample_counts if count is not None
         ]
         if not repeat_res:
-            # No sample has a called allele on this row. Keep the previous normal status until
-            # missing calls get their own locus level status (#129).
+            # No sample has a called allele on this row. The row status stays normal, and the
+            # missing call is reported by the locus status, see annotate_locus.
             repeat_res = [0]
     elif variant_info.get("format_dicts"):
         repeat_res = get_trgt_repeat_res(variant_info, repeat_info)
@@ -266,6 +271,7 @@ def get_repeat_info(variant_info: dict, repeat_info: dict) -> dict:
         upper=rep_upper,
         rank_score=rank_score,
         allele_counts=allele_counts,
+        recessive=is_recessive(repeat_info[repeat_id].get("InheritanceMode")),
     )
 
     for annotate_repeat_key in ANNOTATE_REPEAT_KEYS:
@@ -629,3 +635,128 @@ def decompose_var(variant_info, format_numbers: dict | None = None):
                 )
 
     return result_variants
+
+
+def is_recessive(inheritance_mode) -> bool:
+    """Return True if all inheritance modes of a locus are autosomal recessive, "AR".
+
+    A locus with no mode, or with any other mode, is treated as dominant, so that a single
+    expanded allele is enough to flag it. This includes X-linked recessive (XR) loci, as a
+    heterozygous female, e.g. with an FMR1 full mutation, may be affected and needs triage.
+    """
+    if not inheritance_mode:
+        return False
+    if isinstance(inheritance_mode, str):
+        inheritance_mode = re.split(r"[/,]", inheritance_mode)
+    return all(mode.strip() in RECESSIVE_INHERITANCE_MODES for mode in inheritance_mode)
+
+
+def get_repeat_severity(count: int, normal_max: int, pathologic_min: int) -> str:
+    """Return normal, pre_mutation or full_mutation for a repeat count."""
+    if count <= normal_max:
+        return "normal"
+    if count < pathologic_min:
+        return "pre_mutation"
+    return "full_mutation"
+
+
+def merge_allele_counts(rows_allele_counts: list) -> list:
+    """Merge the allele counts of the rows of one locus, per sample and GT allele.
+
+    A locus can be spread over several rows, e.g. GT 1/2 split into 1/. and ./1, or the rows of
+    a merged family VCF, where a sample is ./. on the rows of other samples' alleles. A GT allele
+    is called if it has a count on any row, e.g. [25, None] and [None, 60] give [25, 60].
+    """
+    merged = []
+    for sample_rows in zip(*rows_allele_counts):
+        ploidy = max(len(counts) for counts in sample_rows)
+        sample_counts = [None] * ploidy
+        for counts in sample_rows:
+            for index, count in enumerate(counts):
+                if sample_counts[index] is None:
+                    sample_counts[index] = count
+        merged.append(sample_counts)
+    return merged
+
+
+def get_sample_locus_status(
+    counts: list, normal_max: int, pathologic_min: int, recessive: bool = False
+) -> str:
+    """Return the locus status of one sample from the repeat counts of its GT alleles.
+
+    The number of expected alleles is the GT ploidy, e.g. one for a male on chrX. A missing
+    allele, None, means that a normal locus can't be confirmed:
+
+    - dominant loci: the most severe called allele, or missing if all called alleles are
+      normal but some are not called.
+    - recessive (AR) loci, with two expected alleles: the least severe
+      allele of two, as both must be expanded. One normal allele is enough for normal, and one
+      normal and one expanded allele give carrier. An expanded allele with a missing allele
+      gives the severity of the expansion, as it may be biallelic.
+    """
+    called = [count for count in counts if count is not None]
+    if not called:
+        return "missing"
+
+    severities = sorted(
+        (get_repeat_severity(count, normal_max, pathologic_min) for count in called),
+        key=lambda severity: LOCUS_RANK_SCORE[severity],
+    )
+    least_severe, most_severe = severities[0], severities[-1]
+    complete = len(called) == len(counts)
+
+    if not recessive or len(counts) == 1:
+        if most_severe == "normal" and not complete:
+            return "missing"
+        return most_severe
+
+    if least_severe == "normal":
+        return "carrier" if most_severe != "normal" else "normal"
+    if not complete:
+        return most_severe
+    return least_severe
+
+
+def annotate_locus(locus_rows: list, sample_names: list) -> None:
+    """Add the locus status to the rows of one locus, from all its rows and samples.
+
+    locus_rows are (variant_info, repeat_data) tuples of the rows of a locus with allele counts.
+    Each row gets the locus status (STR_LOCUS_STATUS) and the locus RankScore, and the
+    samples that are not normal are listed in STR_LOCUS_REASON. Each sample gets its own status
+    (STR_SAMPLE_STATUS) and number of called alleles (STR_ALLELES_CALLED) at the locus.
+    """
+    repeat_data = locus_rows[0][1]
+    merged_counts = merge_allele_counts([data["allele_counts"] for _, data in locus_rows])
+
+    sample_statuses = [
+        get_sample_locus_status(
+            counts, repeat_data["lower"], repeat_data["upper"], repeat_data["recessive"]
+        )
+        for counts in merged_counts
+    ]
+    locus_status = max(sample_statuses, key=lambda status: LOCUS_RANK_SCORE[status])
+
+    reasons = [
+        f"{name} {status}, {sum(count is not None for count in counts)} of {len(counts)} alleles called"
+        for name, status, counts in zip(sample_names, sample_statuses, merged_counts)
+        if status != "normal"
+    ]
+
+    for variant_info, data in locus_rows:
+        info_dict = variant_info["info_dict"]
+        info_dict["STR_LOCUS_STATUS"] = locus_status
+        if reasons:
+            info_dict["STR_LOCUS_REASON"] = format_info_value(reasons)
+        family_id = info_dict["RankScore"].split(":", 1)[0]
+        info_dict["RankScore"] = f"{family_id}:{LOCUS_RANK_SCORE[locus_status]}"
+
+        format_fields = variant_info["FORMAT"].split(":")
+        for field in ("STR_SAMPLE_STATUS", "STR_ALLELES_CALLED"):
+            if field not in format_fields:
+                format_fields.append(field)
+        variant_info["FORMAT"] = ":".join(format_fields)
+        for format_dict, status, counts in zip(
+            variant_info["format_dicts"], sample_statuses, merged_counts
+        ):
+            format_dict["STR_SAMPLE_STATUS"] = status
+            format_dict["STR_ALLELES_CALLED"] = str(sum(count is not None for count in counts))
