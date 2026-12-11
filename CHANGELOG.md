@@ -3,11 +3,15 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [unreleased]
+### Added
+- `STR_PMC` FORMAT field with the repeat count of each GT allele used for `STR_STATUS`, `.` for a missing allele (#99)
 ### Changed
 - Write list catalog annotations as comma-separated INFO values, declared `Number=.`: `PathologicStruc` (now `Type=Integer`, e.g. `0,1,2,6` instead of `[0, 1, 2, 6]`) and `InheritanceMode` (#124)
 - Percent-encode catalog annotation INFO values (`urllib.parse.quote`), e.g. `SourceDisplay=GeneReviews%20Internet%202019-11-07` (#124)
 ### Fixed
 - Stop annotating the `Struc` catalog key, a leftover written without an INFO header and duplicating TRGT `STRUC` (#124)
+- Keep per allele FORMAT values, e.g. TRGT `MC` and `AL`, in GT order when splitting multi-ALT records, e.g. `MC=25,.` for GT `1/.`, and keep reference allele values (#128)
+- A missing allele (`.`) is no longer counted as 0 repeats, and reference calls are counted with their repeat count, from `MC`, `REPCN` or INFO `REF` (#128)
 
 ## [0.10.2]
 ### Changed

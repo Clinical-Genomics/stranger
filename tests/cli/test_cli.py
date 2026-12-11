@@ -5,6 +5,15 @@ from click.testing import CliRunner
 from stranger.cli import cli
 
 
+def vcf_records(lines: list) -> list:
+    """Return the VCF records in CLI output lines, split into columns, skipping log lines"""
+    return [
+        line.split("\t")
+        for line in lines
+        if not line.startswith("#") and len(line.split("\t")) >= 10
+    ]
+
+
 def test_stranger_cli_version():
     runner = CliRunner()
     result = runner.invoke(cli, ["--version"])
@@ -84,3 +93,58 @@ def test_stranger_trgt_info_values(vcf_trgt_path, tmp_path):
         # AND every INFO key is declared in the header
         header_ids = {header.split("ID=", 1)[1].split(",", 1)[0] for header in headers}
         assert set(entry.split("=", 1)[0] for entry in info.split(";")) <= header_ids
+
+
+def test_stranger_trgt_allele_counts(vcf_trgt_path):
+    """Test that split TRGT records keep per allele values in GT order, and get STR_PMC"""
+    # GIVEN a TRGT VCF with a 1/2 call at multi-ALT records
+
+    # WHEN annotating it
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--trgt", vcf_trgt_path])
+    assert result.exit_code == 0
+
+    # THEN the repeat count FORMAT field is declared
+    lines = result.output.splitlines()
+    assert any(line.startswith("##FORMAT=<ID=STR_PMC,Number=.,Type=Integer,") for line in lines)
+
+    # AND each split row has one value per GT allele, missing for the other ALT
+    records = vcf_records(lines)
+    assert records
+    for record in records:
+        sample = dict(zip(record[8].split(":"), record[9].split(":")))
+        assert sample["GT"] in ("1/.", "./1")
+        for field in ("MC", "AL", "STR_PMC"):
+            values = sample[field].split(",")
+            assert len(values) == 2
+            missing_index = 1 if sample["GT"] == "1/." else 0
+            assert values[missing_index] == "."
+            assert values[1 - missing_index] != "."
+
+
+def test_stranger_exhu_allele_counts(vcf_path):
+    """Test that ExpansionHunter calls get repeat counts per GT allele, with missing kept"""
+    # GIVEN an ExpansionHunter VCF
+
+    # WHEN annotating it
+    runner = CliRunner()
+    result = runner.invoke(cli, [vcf_path])
+    assert result.exit_code == 0
+
+    # THEN every annotated sample has a STR_PMC value matching its GT alleles
+    records = vcf_records(result.output.splitlines())
+    assert records
+    for record in records:
+        if "STR_STATUS" not in record[7]:
+            continue
+        format_fields = record[8].split(":")
+        assert format_fields[-1] == "STR_PMC"
+        for sample_column in record[9:]:
+            sample = dict(zip(format_fields, sample_column.split(":")))
+            gts = sample["GT"].replace("|", "/").split("/")
+            if all(allele == "." for allele in gts):
+                assert sample["STR_PMC"] == "."
+            else:
+                counts = sample["STR_PMC"].split(",")
+                assert len(counts) == len(gts)
+                assert [count == "." for count in counts] == [allele == "." for allele in gts]

@@ -2,8 +2,11 @@ import pytest
 
 from stranger.utils import (
     decompose_var,
+    format_allele_counts,
     format_info_value,
+    get_exhu_allele_counts,
     get_repeat_info,
+    get_trgt_allele_counts,
     get_trgt_repeat_res,
     parse_repeat_file,
 )
@@ -141,9 +144,135 @@ def test_single_value_format_fields():
     # THEN check that single-value fields are preserved
     for decomposed_variant in decomposed:
         first_sample_format = decomposed_variant["format_dicts"][0]
-        assert first_sample_format["AL"] == "54"
         assert first_sample_format["PS"] == "."
         assert first_sample_format["SDP"] == "5"
+
+    # THEN per allele fields keep one value per GT allele, aligned with GT
+    assert [variant["format_dicts"][0]["AL"] for variant in decomposed] == ["54,.", ".,54"]
+
+
+@pytest.mark.parametrize(
+    "gt, mc, expected_gts, expected_mcs",
+    [
+        # reference values are kept on every row
+        ("0/1", "19,25", ["0/1", "0/."], ["19,25", "19,."]),
+        ("0/2", "19,60", ["0/.", "0/1"], ["19,.", "19,60"]),
+        ("1/2", "25,60", ["1/.", "./1"], ["25,.", ".,60"]),
+        ("0/0", "19,19", ["0/0", "0/0"], ["19,19", "19,19"]),
+        # a sample without alleles on the row gets a missing value
+        ("2/2", "60,60", ["./.", "1/1"], [".", "60,60"]),
+        ("./.", ".", ["./.", "./."], [".", "."]),
+        # haploid calls
+        ("2", "60", [".", "1"], [".", "60"]),
+        ("1|2", "25,60", ["1|.", ".|1"], ["25,.", ".,60"]),
+    ],
+)
+def test_decompose_var_aligns_per_allele_values_with_gt(gt, mc, expected_gts, expected_mcs):
+    """Test that per allele FORMAT values stay in GT order when splitting multi-ALT records"""
+    # GIVEN a TRGT record with two ALTs, a per allele MC and a per sample PS
+    variant_info = {
+        "alts": ["A", "C"],
+        "format_dicts": [{"GT": gt, "MC": mc, "PS": "5"}],
+    }
+
+    # WHEN decomposing it, knowing the FORMAT header Numbers
+    decomposed = decompose_var(variant_info, {"GT": "1", "MC": ".", "PS": "1"})
+
+    # THEN each row has the GT alleles of its ALT, and the MC values of those alleles
+    assert [variant["format_dicts"][0]["GT"] for variant in decomposed] == expected_gts
+    assert [variant["format_dicts"][0]["MC"] for variant in decomposed] == expected_mcs
+    # AND the per sample field is kept on every row
+    assert [variant["format_dicts"][0]["PS"] for variant in decomposed] == ["5", "5"]
+
+
+@pytest.mark.parametrize(
+    "format_dict, expected",
+    [
+        ({"GT": "0/1", "MC": "19,25"}, [19, 25]),
+        ({"GT": "0/0", "MC": "19,19"}, [19, 19]),
+        ({"GT": "./.", "MC": "."}, [None, None]),
+        ({"GT": ".", "MC": "."}, [None]),
+        ({"GT": "1/.", "MC": "25,."}, [25, None]),
+        ({"GT": "./1", "MC": ".,60"}, [None, 60]),
+        ({"GT": "0/1", "MC": "0,25"}, [0, 25]),
+        # pathologic motifs only, from PathologicStruc [0]
+        ({"GT": "0/1", "MC": "19_9,40_9"}, [19, 40]),
+        # a single MC value from older stranger versions, not assigned to a GT allele
+        ({"GT": "0/1", "MC": "25"}, [25]),
+        ({"MC": "27_9"}, [27]),
+    ],
+)
+def test_get_trgt_allele_counts(format_dict, expected):
+    """Test TRGT repeat counts per GT allele, with missing alleles kept as None"""
+    assert get_trgt_allele_counts(format_dict, [0]) == expected
+
+
+@pytest.mark.parametrize(
+    "alts, format_dict, expected",
+    [
+        (["."], {"GT": "0/0", "REPCN": "20/20"}, [20, 20]),
+        (["<STR60>"], {"GT": "0/1", "REPCN": "20/60"}, [20, 60]),
+        (["<STR25>", "<STR60>"], {"GT": "1/2", "REPCN": "25/60"}, [25, 60]),
+        (["<STR25>"], {"GT": "1", "REPCN": "25"}, [25]),
+        (["."], {"GT": "0", "REPCN": "20"}, [20]),
+        (["."], {"GT": "./.", "REPCN": "./."}, [None, None]),
+        (["."], {"GT": ".", "REPCN": "."}, [None]),
+        # rows split from multi-ALT records have no REPCN
+        (["<STR59>"], {"GT": "1/.", "REPCN": "."}, [59, None]),
+        (["<STR67>"], {"GT": "./1", "REPCN": "."}, [None, 67]),
+        # reference counted from INFO REF without REPCN
+        (["<STR59>"], {"GT": "0/1", "REPCN": "."}, [20, 59]),
+        (["."], {"GT": "0/0"}, [20, 20]),
+    ],
+)
+def test_get_exhu_allele_counts(alts, format_dict, expected):
+    """Test ExpansionHunter repeat counts per GT allele, with missing alleles kept as None"""
+    variant_info = {"alts": alts, "info_dict": {"REPID": "FMR1", "REF": "20"}}
+    assert get_exhu_allele_counts(format_dict, variant_info) == expected
+
+
+def test_get_repeat_info_counts_reference_calls():
+    """Test that a reference call is classified from its repeat count, not as 0"""
+    # GIVEN a locus where the reference allele is longer than NormalMax
+    repeat_info = {"LOCUS": {"normal_max": 10, "pathologic_min": 30}}
+    variant_info = {
+        "info_dict": {"REPID": "LOCUS", "REF": "15"},
+        "alts": ["."],
+        "format_dicts": [{"GT": "0/0", "REPCN": "15/15"}],
+    }
+
+    # WHEN getting the repeat info
+    repeat_data = get_repeat_info(variant_info, repeat_info)
+
+    # THEN the reference call counts towards the status
+    assert repeat_data["most_severe_repeat_string"] == "pre_mutation"
+    assert repeat_data["allele_counts"] == [[15, 15]]
+
+
+def test_get_repeat_info_missing_call():
+    """Test that a missing call is kept apart from a reference call, with a normal status"""
+    # GIVEN a locus where no sample has a call
+    repeat_info = {"LOCUS": {"normal_max": 10, "pathologic_min": 30}}
+    variant_info = {
+        "info_dict": {"REPID": "LOCUS", "REF": "15"},
+        "alts": ["."],
+        "format_dicts": [{"GT": "./.", "REPCN": "./."}],
+    }
+
+    # WHEN getting the repeat info
+    repeat_data = get_repeat_info(variant_info, repeat_info)
+
+    # THEN the alleles are missing, and the status stays normal until #129
+    assert repeat_data["allele_counts"] == [[None, None]]
+    assert repeat_data["most_severe_repeat_string"] == "normal"
+
+
+@pytest.mark.parametrize(
+    "counts, expected",
+    [([19, 25], "19,25"), ([25, None], "25,."), ([None, None], "."), ([0], "0"), ([], ".")],
+)
+def test_format_allele_counts(counts, expected):
+    assert format_allele_counts(counts) == expected
 
 
 def test_phased_gt():
