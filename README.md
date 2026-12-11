@@ -175,6 +175,16 @@ Catalog values are percent-encoded with Python's `urllib.parse.quote`, so whites
 in VCF INFO fields (`%`, `,`, `;`, `=`, `:`) and non-ASCII characters are encoded, e.g.
 `SourceDisplay=GeneReviews%20Internet%202019-11-07`. Decode them with `urllib.parse.unquote`.
 
+Each sample also gets a `STR_PMC` FORMAT field: the repeat count Stranger used for `STR_STATUS`, one value per GT allele
+and in GT order, e.g. `19,25` for GT `0/1`. For TRGT, only motifs listed in `PathologicStruc` are counted. For
+ExpansionHunter, alternative alleles are counted from their ALT (`<STR25>`), and reference alleles from `REPCN` or
+INFO `REF`. A missing allele (`.` in GT) is `.`, so a reference call (`0/0`, `19,19`) can be told apart from a missing
+call (`./.`, `.`).
+
+```
+##FORMAT=<ID=STR_PMC,Number=.,Type=Integer,Description="Repeat count per GT allele, in GT order, used for STR_STATUS. Only motifs in PathologicStruc are counted. . for a missing allele">
+```
+
 ## TRGT mode
 The flag `--trgt` will instruct Stranger to accept [TRGT][trgt] style VCFs. In particular, motif copy numbers are parsed from the `GT.MC` field and motifs 
 listed in the `PathologicStruc` entry of the reference catalog:
@@ -219,6 +229,11 @@ and
 4	160263680	.	TTTATTTTATTTTATTTTATTTTATATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATT	.	0	.	TRID=FAME7_RAPGEF2;END=160263770;MOTIFS=TTTTA,TTTCA;STRUC=(TTTTA)n(TTTCA)n(TTTTA)n;STR_STATUS=full_mutation;STR_NORMAL_MAX=1;STR_PATHOLOGIC_MIN=10;RankScore=internal_id_3:30;HGNCId=16854;InheritanceMode=AD;DisplayRU=TTTCA;SourceDisplay=Ishiura%20et%20al%20%282018%29%20Nature%20Genetics%2050%20581-90;Source=PubMed;SourceId=29507423;Disease=FAME7	GT:AL:ALLR:SD:MC:MS:AP:AM	0/0:91,91:85-98,91-91:21,20:18_0,18_0:0(0-89)_1(89-89)_0(89-89),0(0-89)_1(89-89)_0(89-89):0.956044,0.956044:.,.	0/0:91,91:85-98,91-91:21,20:18_0,18_0:0(0-89)_1(89-89)_0(89-89),0(0-89)_1(89-89)_0(89-89):0.956044,0.956044:.,.	0/0:91,91:85-98,91-91:21,20:18_0,18_0:0(0-89)_1(89-89)_0(89-89),0(0-89)_1(89-89)_0(89-89):0.956044,0.956044:.,.
 ...
 ```
+
+TRGT records with more than one ALT are split into one record per ALT. On each row, GT keeps the reference allele and
+the allele of that ALT, and the other alleles become `.`, e.g. GT `1/2` becomes `1/.` and `./1`. FORMAT values with one
+value per allele (`Number=.`, e.g. `MC` and `AL`) stay aligned with GT: `MC=25,60` becomes `25,.` and `.,60`, and a
+reference allele keeps its value. Per sample values (`Number=1`) are kept as they are.
 
 [hunter]: https://github.com/Illumina/ExpansionHunter
 [trgt]: https://github.com/PacificBiosciences/trgt

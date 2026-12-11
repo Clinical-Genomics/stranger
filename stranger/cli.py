@@ -14,8 +14,10 @@ import coloredlogs
 from stranger.constants import ANNOTATE_REPEAT_KEYS
 from stranger.resources import repeats_json_path
 from stranger.utils import (
+    add_allele_counts_format,
     decompose_var,
     get_format_dicts,
+    get_format_numbers,
     get_individual_index,
     get_info_dict,
     get_repeat_info,
@@ -158,6 +160,12 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
             hdef.get("id"), hdef.get("num"), hdef.get("type"), hdef.get("desc")
         )
         stranger_headers.append(header)
+    stranger_headers.append(
+        '##FORMAT=<ID=STR_PMC,Number=.,Type=Integer,Description="Repeat count per GT allele, '
+        "in GT order, used for STR_STATUS. Only motifs in PathologicStruc are counted. "
+        '. for a missing allele">'
+    )
+    format_numbers = {}
 
     if vcf.endswith(".gz"):
         LOG.info("Vcf is zipped")
@@ -169,6 +177,7 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
         line = line.rstrip()
         if line.startswith("#"):
             if line.startswith("##"):
+                get_format_numbers(line, format_numbers)
                 click.echo(line)
                 continue
             # Print the new header lines describing stranger annotation
@@ -184,18 +193,16 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
 
         variant_infos = [variant_info]
 
-        if trgt:
+        individual_index = None
+        if "FORMAT" in header_info:
             individual_index = get_individual_index(header_info)
             variant_info["format_dicts"] = get_format_dicts(
                 variant_info["FORMAT"],
                 [variant_info[individual] for individual in header_info[individual_index:]],
             )
 
-            if len(variant_info["alts"]) > 1:
-                variant_infos = decompose_var(variant_info)
-
-            for variant_info in variant_infos:
-                update_decomposed_variant_format_fields(variant_info, header_info, individual_index)
+        if trgt and variant_info.get("format_dicts") and len(variant_info["alts"]) > 1:
+            variant_infos = decompose_var(variant_info, format_numbers)
 
         for variant_info in variant_infos:
             repeat_data = get_repeat_info(variant_info, repeat_information)
@@ -213,5 +220,11 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
                         variant_info["info_dict"][annotate_repeat_key] = str(
                             repeat_data[annotate_repeat_key]
                         )
+
+                if repeat_data.get("allele_counts") is not None:
+                    add_allele_counts_format(variant_info, repeat_data["allele_counts"])
+
+            if variant_info.get("format_dicts"):
+                update_decomposed_variant_format_fields(variant_info, header_info, individual_index)
 
             click.echo(get_variant_line(variant_info, header_info))

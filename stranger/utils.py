@@ -229,7 +229,16 @@ def get_repeat_info(variant_info: dict, repeat_info: dict) -> dict:
     repeat_string = ""
     repeat_strings = []
 
-    if variant_info.get("format_dicts"):
+    allele_counts = get_allele_counts(variant_info, repeat_info)
+    if allele_counts is not None:
+        repeat_res = [
+            count for sample_counts in allele_counts for count in sample_counts if count is not None
+        ]
+        if not repeat_res:
+            # No sample has a called allele on this row. Keep the previous normal status until
+            # missing calls get their own locus level status (#129).
+            repeat_res = [0]
+    elif variant_info.get("format_dicts"):
         repeat_res = get_trgt_repeat_res(variant_info, repeat_info)
     else:
         repeat_res = get_exhu_repeat_res_from_alts(variant_info)
@@ -256,6 +265,7 @@ def get_repeat_info(variant_info: dict, repeat_info: dict) -> dict:
         lower=rep_lower,
         upper=rep_upper,
         rank_score=rank_score,
+        allele_counts=allele_counts,
     )
 
     for annotate_repeat_key in ANNOTATE_REPEAT_KEYS:
@@ -265,6 +275,122 @@ def get_repeat_info(variant_info: dict, repeat_info: dict) -> dict:
             )
 
     return repeat_data
+
+
+def split_gt(gt: str) -> tuple:
+    """Split a GT string into its allele strings and separator, e.g. "0|1" into (["0", "1"], "|")."""
+    sep = "|" if "|" in gt else "/"
+    return gt.split(sep), sep
+
+
+def get_pathologic_count(motif_counts: str, pathologic_struc: list | None = None) -> int:
+    """Return the pathologic repeat count of one TRGT allele MC value.
+
+    An MC value has one count per motif, separated by underscore, e.g. "27_9". Only motifs
+    listed in PathologicStruc count, or all motifs when the catalog has no PathologicStruc.
+    """
+    counts = motif_counts.split("_")
+    if len(counts) == 1:
+        return int(counts[0])
+    if pathologic_struc is None:
+        pathologic_struc = range(len(counts))
+    return sum(int(count) for index, count in enumerate(counts) if index in pathologic_struc)
+
+
+def _is_int(value: str) -> bool:
+    return value.lstrip("-").isdigit()
+
+
+def get_trgt_allele_counts(format_dict: dict, pathologic_struc: list | None = None) -> list:
+    """Return the pathologic repeat count of each GT allele of a TRGT sample, None if missing.
+
+    TRGT writes MC with one value per GT allele, in GT order, e.g. GT "0/1" with MC "19,25".
+    A missing GT allele, or a missing MC value, gives None rather than a count of 0.
+    """
+    mc = format_dict.get("MC") or "."
+    values = mc.split(",")
+    gt = format_dict.get("GT")
+    gts = split_gt(gt)[0] if gt else None
+
+    if gts is None or len(values) != len(gts):
+        # No GT, or a single MC value per sample as written by older stranger versions when splitting
+        # multi-ALT records. Count the values without assigning them to GT alleles.
+        if gts is not None and all(allele == "." for allele in gts):
+            return [None] * len(gts)
+        return [
+            None if value == "." else get_pathologic_count(value, pathologic_struc)
+            for value in values
+        ]
+
+    return [
+        None if allele == "." or value == "." else get_pathologic_count(value, pathologic_struc)
+        for allele, value in zip(gts, values)
+    ]
+
+
+def get_exhu_allele_counts(format_dict: dict, variant_info: dict) -> list:
+    """Return the repeat count of each GT allele of an ExpansionHunter sample, None if missing.
+
+    An alternative allele is counted from its ALT, e.g. <STR25>, as stranger always has. A
+    reference allele is counted from REPCN, which has one value per GT allele, e.g. "19/25"
+    for GT "0/1", or from INFO REF when REPCN is missing, as on rows split from multi-ALT
+    records. REPCN is also the fallback for an ALT without a count.
+    """
+    gts = split_gt(format_dict["GT"])[0]
+    values = split_gt(format_dict.get("REPCN") or ".")[0]
+    if len(values) != len(gts):
+        values = ["."] * len(gts)
+
+    counts = []
+    for allele, value in zip(gts, values):
+        count = None
+        if allele.isdigit() and 0 < int(allele) <= len(variant_info["alts"]):
+            alt_count = NUM.search(variant_info["alts"][int(allele) - 1])
+            if alt_count:
+                count = int(alt_count.group())
+        elif allele == "0" and not _is_int(value):
+            value = variant_info["info_dict"].get("REF") or "."
+        if count is None and allele != "." and _is_int(value):
+            count = int(value)
+        counts.append(count)
+    return counts
+
+
+def get_allele_counts(variant_info: dict, repeat_info: dict):
+    """Return, for each sample, the pathologic repeat count of each GT allele.
+
+    Missing alleles, e.g. from a "./." call, are None. Reference calls are counted, so that a
+    "0/0" call is told apart from a missing one. Returns None when the samples have no GT,
+    and the variant ALT alleles are used instead.
+    """
+    format_dicts = variant_info.get("format_dicts")
+    if not format_dicts or not all(format_dict.get("GT") for format_dict in format_dicts):
+        return None
+
+    repeat_id = get_repeat_id(variant_info, repeat_info)
+    pathologic_struc = repeat_info.get(repeat_id, {}).get("pathologic_struc")
+
+    if any("MC" in format_dict for format_dict in format_dicts):
+        return [
+            get_trgt_allele_counts(format_dict, pathologic_struc) for format_dict in format_dicts
+        ]
+    return [get_exhu_allele_counts(format_dict, variant_info) for format_dict in format_dicts]
+
+
+def format_allele_counts(counts: list) -> str:
+    """Format the repeat counts of one sample for the STR_PMC FORMAT field, e.g. "19,." """
+    if all(count is None for count in counts):
+        return "."
+    return ",".join("." if count is None else str(count) for count in counts)
+
+
+def add_allele_counts_format(variant_info: dict, allele_counts: list) -> None:
+    """Add the STR_PMC FORMAT field, with the repeat counts used for STR_STATUS, to each sample."""
+    format_fields = variant_info["FORMAT"].split(":")
+    if "STR_PMC" not in format_fields:
+        variant_info["FORMAT"] = ":".join(format_fields + ["STR_PMC"])
+    for format_dict, counts in zip(variant_info["format_dicts"], allele_counts):
+        format_dict["STR_PMC"] = format_allele_counts(counts)
 
 
 def get_trgt_repeat_res(variant_info, repeat_info):
@@ -405,7 +531,7 @@ def get_individual_index(header_info):
 def update_decomposed_variant_format_fields(variant_info, header_info, individual_index):
     """
     Update variant_info individual FORMAT fields with information found in the now up to date
-    format_dicts.
+    format_dicts. Fields left out of a truncated sample column are written as missing, ".".
     """
 
     individuals = [individual for individual in header_info[individual_index:]]
@@ -413,23 +539,61 @@ def update_decomposed_variant_format_fields(variant_info, header_info, individua
     for index, format_dict in enumerate(variant_info["format_dicts"]):
         out_format = []
         for field in variant_info["FORMAT"].split(":"):
-            out_format.append(format_dict[field])
+            out_format.append(format_dict.get(field, "."))
 
         variant_info[individuals[index]] = ":".join(out_format)
 
 
-def decompose_var(variant_info):
+def get_format_numbers(header_line: str, format_numbers: dict) -> None:
+    """Record the Number of a ##FORMAT header line, e.g. {"MC": "."}, in format_numbers."""
+    match = re.match(r"##FORMAT=<ID=([^,>]+),Number=([^,>]+)", header_line)
+    if match:
+        format_numbers[match.group(1)] = match.group(2)
+
+
+def decompose_format_value(
+    value: str, kept_components: list, ploidy: int, number: str | None = None
+) -> str:
+    """Return the FORMAT value of one sample on a row split from a multi-ALT record.
+
+    Per sample fields (Number=1, e.g. PS) are kept as they are. Per allele fields with one
+    value per GT allele, like TRGT MC and AL, keep the values of the GT alleles on this row
+    (the reference and this ALT) in GT order, and get "." for the others, e.g. MC "25,60"
+    for GT "1/2" becomes "25,." and ".,60". A value with no kept allele becomes ".".
+    """
+    if number == "1":
+        return value
+
+    values = value.split(",")
+    if len(values) == ploidy:
+        kept_values = [
+            values[component] if component in kept_components else "."
+            for component in range(ploidy)
+        ]
+        if all(kept_value == "." for kept_value in kept_values):
+            return "."
+        return ",".join(kept_values)
+
+    # A single value per sample, without a header to tell what it is
+    if len(values) == 1 and kept_components:
+        return value
+    return "."
+
+
+def decompose_var(variant_info, format_numbers: dict | None = None):
     """
     Decompose variant with more than one alt into multiple ones, with mostly the same info except on GT and ALT.
 
     Make new resulting variant info lines, copied from original but with decomposable fields replaced appropriately.
 
     The index of the alt is also the number (-1) at the corresponding position in the GT field. Note 0-base in GT for
-    reference.
+    reference. GT alleles of other ALTs become "." on the row, e.g. GT "1/2" becomes "1/." and "./1".
 
-    Individuals sharing none of the alleles on the newly decomposed row receive a "./." and "." for the FORMAT component.
-    Corresponding split FORMAT values (except GT) get a "." for the ref component and for unclear/uncalled components.
+    Per allele FORMAT values keep one value per GT allele, in GT order, so that they stay aligned with GT.
+    Values of the reference allele are kept, and values of alleles not on the row become ".".
+    See decompose_format_value. format_numbers maps FORMAT IDs to their header Number.
     """
+    format_numbers = format_numbers or {}
 
     result_variants = []
     for index, alt in enumerate(variant_info["alts"]):
@@ -438,51 +602,30 @@ def decompose_var(variant_info):
 
     for index, alt in enumerate(variant_info["alts"]):
         for individual_index, format_dict in enumerate(variant_info["format_dicts"]):
-            gt_str = format_dict["GT"]
-            sep = "|" if "|" in gt_str else "/"
-            gts = gt_str.split(sep)
+            gts, sep = split_gt(format_dict["GT"])
 
-            variant_component = None
-
+            kept_components = []
             updated_fields = []
             for gt_component, decomposed_field in enumerate(gts):
-                if decomposed_field in ["0", "."]:
-                    # reference component 0, uncalled component .
+                if decomposed_field == "0":
+                    kept_components.append(gt_component)
                     updated_fields.append(decomposed_field)
-                    continue
+                elif decomposed_field.isdigit() and int(decomposed_field) == index + 1:
+                    # this is the variant component
+                    kept_components.append(gt_component)
+                    updated_fields.append("1")
+                else:
+                    # uncalled component, or a component of another ALT
+                    updated_fields.append(".")
 
-                if decomposed_field.isdigit():
-                    if int(decomposed_field) == index + 1:
-                        # this is the variant component
-                        variant_component = gt_component
-                        updated_fields.append("1")
-                    else:
-                        # unclear component
-                        updated_fields.append(".")
-
-            result_variants[index]["format_dicts"][individual_index]["GT"] = sep.join(
-                updated_fields
-            )
+            result_format_dict = result_variants[index]["format_dicts"][individual_index]
+            result_format_dict["GT"] = sep.join(updated_fields)
 
             for field, individual_value in format_dict.items():
-                if field in ["GT"]:
+                if field == "GT":
                     continue
-
-                if variant_component is None:
-                    variant_component_value = "."
-                else:
-                    values = individual_value.split(",")
-
-                    # Some fields have only one value, e.g. PS
-                    if len(values) == 1:
-                        variant_component_value = values[0]
-                    elif variant_component < len(values):
-                        variant_component_value = values[variant_component]
-                    else:
-                        variant_component_value = "."
-
-                result_variants[index]["format_dicts"][individual_index][
-                    field
-                ] = variant_component_value
+                result_format_dict[field] = decompose_format_value(
+                    individual_value, kept_components, len(gts), format_numbers.get(field)
+                )
 
     return result_variants
