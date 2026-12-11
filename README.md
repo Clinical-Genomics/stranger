@@ -185,6 +185,33 @@ call (`./.`, `.`).
 ##FORMAT=<ID=STR_PMC,Number=.,Type=Integer,Description="Repeat count per GT allele, in GT order, used for STR_STATUS. Only motifs in PathologicStruc are counted. . for a missing allele">
 ```
 
+### Locus status
+
+A locus can be spread over several rows, e.g. a split multi-ALT record or a merged family VCF where a sample is `./.`
+on the rows of other samples' alleles. Stranger reads all rows of a locus (adjacent rows with the same `REPID` or
+`TRID`) and checks, for each sample, that each expected allele was called on one of the rows. The number of expected
+alleles is the GT ploidy, e.g. one for a male on chrX.
+
+Each sample gets a status in the `STR_SAMPLE_STATUS` FORMAT field, and its number of called alleles in
+`STR_ALLELES_CALLED`:
+
+| Status          | Dominant locus                                     | Recessive locus (`InheritanceMode` AR only)         |
+|-----------------|----------------------------------------------------|-----------------------------------------------------|
+| `normal`        | all expected alleles called and normal             | at least one called allele normal, none expanded    |
+| `carrier`       |                                                    | one normal and one expanded allele                  |
+| `missing`       | an allele not called, and the called ones normal   | no allele called                                    |
+| `pre_mutation`  | most severe called allele                          | both alleles expanded, or one expanded and one missing; the least severe |
+| `full_mutation` | most severe called allele                          | as for pre_mutation                                 |
+
+A sample with a single expected allele, e.g. a male on chrX, is assessed as for a dominant locus. X-linked recessive
+(`XR`) loci are assessed as dominant loci too, so that a female with one expanded allele, e.g. an FMR1 premutation or
+full mutation, keeps the status of the expansion.
+
+All rows of the locus get the most severe sample status in `STR_LOCUS_STATUS` (ranked normal, carrier, missing,
+pre_mutation, full_mutation), and its `RankScore` (10, 12, 15, 20, 30). `STR_LOCUS_REASON` lists the samples with
+another status than normal, e.g. `child full_mutation, 2 of 2 alleles called` (percent-encoded). `STR_STATUS` is
+still the most severe allele on the row itself, and is `normal` on a row with no called allele.
+
 ## TRGT mode
 The flag `--trgt` will instruct Stranger to accept [TRGT][trgt] style VCFs. In particular, motif copy numbers are parsed from the `GT.MC` field and motifs 
 listed in the `PathologicStruc` entry of the reference catalog:
