@@ -2,6 +2,10 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [unreleased]
+### Added
+- VCF header lines with the stranger version and command line, `##strangerVersion` and `##strangerCommand`
+
 ## [0.10.2]
 ### Changed
 - Drop support for Python 3.9

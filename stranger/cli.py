@@ -1,5 +1,7 @@
 import gzip
 import logging
+import shlex
+import sys
 from codecs import getreader, open
 
 try:
@@ -26,6 +28,16 @@ from stranger.utils import (
 
 LOG = logging.getLogger(__name__)
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+def get_run_headers() -> list:
+    """Return VCF header lines with the stranger version and the command line it was run with,
+    in the style of e.g. TRGT: ##strangerVersion=0.10.2 and ##strangerCommand=stranger --trgt in.vcf
+    """
+    return [
+        f"##strangerVersion={version('stranger')}",
+        f"##strangerCommand={shlex.join(sys.argv)}",
+    ]
 
 
 @click.command()
@@ -172,6 +184,8 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
                 click.echo(line)
                 continue
             # Print the new header lines describing stranger annotation
+            for header in get_run_headers():
+                click.echo(header)
             for header in stranger_headers:
                 click.echo(header)
             # Print the vcf header line
