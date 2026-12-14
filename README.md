@@ -163,6 +163,9 @@ Such files are also provided with the distribution. PRs with updates are much ap
 ## Output
 
 Output is by annotated VCF, with keys `STR_STATUS`, `NormalMax` and `PathologicMin`.
+The header records the stranger version and the command line it was run with, e.g.
+`##strangerVersion=0.10.2` and `##strangerCommand=stranger --trgt sample.vcf`.
+Directories are left out of the command line, so only file names are recorded.
 
 ```
 ##INFO=<ID=STR_STATUS,Number=A,Type=String,Description="Repeat expansion status. Alternatives in [normal, pre_mutation, full_mutation]">
