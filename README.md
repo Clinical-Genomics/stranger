@@ -66,6 +66,10 @@ It is advisable to use an up to date file, perhaps based on a curated public rep
 | TRID            | Trgt repeat ID if not same as REPID                                                             |
 | PathologicStruc | Array of index for pathogenic motif                                                             |
 
+Loci in a JSON catalog without valid `NormalMax` and `PathologicMin` values (whole numbers) are skipped with a warning,
+and their VCF records are written without annotation. A catalog with no such loci at all, e.g. for forensic STRs, gives
+a warning and passes the VCF through unannotated.
+
 
 Other fields accepted by ExpansionHunter are also encouraged.
 

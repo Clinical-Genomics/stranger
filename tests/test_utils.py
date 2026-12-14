@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from stranger.utils import decompose_var, get_trgt_repeat_res, parse_repeat_file
@@ -187,3 +189,19 @@ def test_multiallelic_phased_gt_with_reference_allele():
     # THEN keep the reference allele intact when splitting GT
     gts = [variant["format_dicts"][0]["GT"] for variant in decomposed]
     assert gts == ["0|.", "0|1"]
+
+
+def test_parse_json_skips_loci_with_invalid_limits():
+    """Test that loci with NormalMax and PathologicMin that are not whole numbers are skipped"""
+    # GIVEN a catalog with a locus with invalid limits, and a locus with valid limits
+    catalog = [
+        {"LocusId": "CSF1PO", "NormalMax": "-", "PathologicMin": "-", "Disease": "-"},
+        {"LocusId": "HTT", "NormalMax": 26, "PathologicMin": 36},
+    ]
+
+    # WHEN parsing it
+    repeat_info = parse_repeat_file(json.dumps(catalog), "json")
+
+    # THEN only the locus with valid limits is kept
+    assert "CSF1PO" not in repeat_info
+    assert repeat_info["HTT"]["normal_max"] == 26

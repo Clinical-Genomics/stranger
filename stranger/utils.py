@@ -42,6 +42,11 @@ def parse_tsv(file_handle: Iterable) -> dict:
     return repeat_info
 
 
+def is_repeat_limit(value) -> bool:
+    """Return True if a catalog NormalMax or PathologicMin value is a whole number."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def parse_json(file_handle: Iterable[str]) -> dict:
     """Parse a repeats file in the .json format, returning a repeat_info dict."""
     repeat_info = {}
@@ -66,6 +71,14 @@ def parse_json(file_handle: Iterable[str]) -> dict:
         except KeyError as err:
             LOG.warning(
                 "Repeat number {0} ({1}) is missing 'PathologicMin'. Skipping..".format(i, repid)
+            )
+            continue
+        if not is_repeat_limit(normal_max) or not is_repeat_limit(pathologic_min):
+            LOG.warning(
+                "Repeat number %s (%s) has an invalid 'NormalMax' or 'PathologicMin', not a whole "
+                "number. Skipping..",
+                i,
+                repid,
             )
             continue
 

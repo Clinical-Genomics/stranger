@@ -67,8 +67,11 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
         repeat_information = parse_repeat_file(file_handle, repeats_file_type)
 
     if not repeat_information:
-        LOG.warning("Could not find any repeat info")
-        context.abort()
+        LOG.warning(
+            "Could not find any repeat info with NormalMax and PathologicMin in %s. "
+            "Writing the VCF records without annotation.",
+            repeats_file,
+        )
 
     header_info_definitions = [
         {
@@ -198,7 +201,9 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
                 update_decomposed_variant_format_fields(variant_info, header_info, individual_index)
 
         for variant_info in variant_infos:
-            repeat_data = get_repeat_info(variant_info, repeat_information)
+            repeat_data = None
+            if repeat_information:
+                repeat_data = get_repeat_info(variant_info, repeat_information)
 
             if repeat_data:
                 variant_info["info_dict"]["STR_STATUS"] = repeat_data["most_severe_repeat_string"]

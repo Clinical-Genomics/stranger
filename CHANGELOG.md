@@ -2,6 +2,10 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [unreleased]
+### Fixed
+- Warn and write the VCF records unannotated when the repeat catalog has no loci with `NormalMax` and `PathologicMin`, instead of failing, and skip loci with invalid `NormalMax` or `PathologicMin` values, which made stranger fail (#121)
+
 ## [0.10.2]
 ### Changed
 - Drop support for Python 3.9
