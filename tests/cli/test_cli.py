@@ -1,9 +1,20 @@
+import json
 import sys
 from importlib.metadata import version
 
+import pytest
 from click.testing import CliRunner
 
 from stranger.cli import cli
+
+
+def vcf_records(lines: list) -> list:
+    """Return the VCF records in CLI output lines, split into columns, skipping log lines"""
+    return [
+        line.split("\t")
+        for line in lines
+        if not line.startswith("#") and len(line.split("\t")) >= 10
+    ]
 
 
 def test_stranger_cli_version():
@@ -64,3 +75,40 @@ def test_stranger_run_headers(vcf_path, monkeypatch):
     column_header = next(i for i, line in enumerate(lines) if line.startswith("#CHROM"))
     assert lines.index(f"##strangerVersion={version('stranger')}") < column_header
     assert lines[0].startswith("##fileformat=")
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        # no NormalMax and PathologicMin
+        [{"LocusId": "HTT", "ReferenceRegion": "4:3076603-3076660"}],
+        # invalid limits
+        [
+            {
+                "LocusId": "HTT",
+                "NormalMax": "-",
+                "PathologicMin": "-",
+                "Disease": "-",
+                "ReferenceRegion": "4:3076603-3076660",
+            }
+        ],
+    ],
+)
+def test_stranger_catalog_without_limits(vcf_path, tmp_path, catalog):
+    """Test that a catalog without repeat limits gives a warning and unannotated records"""
+    # GIVEN a catalog where no locus has valid NormalMax and PathologicMin
+    repeats_file = tmp_path / "catalog.json"
+    repeats_file.write_text(json.dumps(catalog))
+
+    # WHEN annotating a VCF with it
+    runner = CliRunner()
+    result = runner.invoke(cli, ["-f", str(repeats_file), vcf_path])
+
+    # THEN stranger does not fail
+    assert result.exit_code == 0
+
+    # AND the records are written without annotation
+    with open(vcf_path) as vcf_handle:
+        input_records = [line.rstrip("\n") for line in vcf_handle if not line.startswith("#")]
+    output_records = ["\t".join(record) for record in vcf_records(result.output.splitlines())]
+    assert output_records == input_records
