@@ -3,6 +3,8 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [unreleased]
+### Added
+- VCF header lines with the stranger version and command line (file names without directories), `##strangerVersion` and `##strangerCommand` (#132)
 ### Changed
 - Write list catalog annotations as comma-separated INFO values, declared `Number=.`: `PathologicStruc` (now `Type=Integer`, e.g. `0,1,2,6` instead of `[0, 1, 2, 6]`) and `InheritanceMode` (#124)
 - Percent-encode catalog annotation INFO values (`urllib.parse.quote`), e.g. `SourceDisplay=GeneReviews%20Internet%202019-11-07` (#124)
