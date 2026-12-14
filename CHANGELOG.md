@@ -4,7 +4,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [unreleased]
 ### Added
-- VCF header lines with the stranger version and command line, `##strangerVersion` and `##strangerCommand`
+- VCF header lines with the stranger version and command line, `##strangerVersion` and `##strangerCommand` (#132)
 
 ## [0.10.2]
 ### Changed
