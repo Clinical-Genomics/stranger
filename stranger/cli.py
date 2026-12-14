@@ -1,6 +1,9 @@
 import gzip
 import logging
+import shlex
+import sys
 from codecs import getreader, open
+from pathlib import Path
 
 try:
     from importlib.metadata import version
@@ -28,6 +31,30 @@ from stranger.utils import (
 
 LOG = logging.getLogger(__name__)
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+def strip_dirs(arg: str) -> str:
+    """Return a command line argument with any directories removed, keeping the file name,
+    so that shared VCFs do not leak local paths. Handles both PATH and --option=PATH."""
+    if arg.startswith("-") and "=" in arg:
+        option, value = arg.split("=", 1)
+        return f"{option}={strip_dirs(value)}"
+    if "/" in arg:
+        return Path(arg).name
+    return arg
+
+
+def get_run_headers() -> list:
+    """Return VCF header lines with the stranger version and the command line it was run with,
+    in the style of e.g. TRGT: ##strangerVersion=0.10.2 and ##strangerCommand=stranger --trgt in.vcf
+
+    Directories are stripped from the program and file arguments, keeping only file names.
+    """
+    args = [strip_dirs(arg) for arg in sys.argv]
+    return [
+        f"##strangerVersion={version('stranger')}",
+        f"##strangerCommand={shlex.join(args)}",
+    ]
 
 
 @click.command()
@@ -181,6 +208,8 @@ def cli(context, vcf, family_id, repeats_file, loglevel, trgt):
                 click.echo(line)
                 continue
             # Print the new header lines describing stranger annotation
+            for header in get_run_headers():
+                click.echo(header)
             for header in stranger_headers:
                 click.echo(header)
             # Print the vcf header line
