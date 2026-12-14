@@ -4,7 +4,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [unreleased]
 ### Fixed
-- Warn and write the VCF records unannotated when the repeat catalog has no loci with `NormalMax` and `PathologicMin`, instead of failing, and skip loci with invalid `NormalMax` or `PathologicMin` values, which made stranger fail (#121)
+- Warn and write the VCF records unannotated when the repeat catalog has no loci with `NormalMax` and `PathologicMin`, instead of failing, and skip loci with invalid `NormalMax` or `PathologicMin` values, which made stranger fail (#133)
 
 ## [0.10.2]
 ### Changed
