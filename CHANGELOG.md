@@ -6,9 +6,11 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 - VCF header lines with the stranger version and command line (file names without directories), `##strangerVersion` and `##strangerCommand` (#132)
 - `STR_PMC` FORMAT field with the repeat count of each GT allele used for `STR_STATUS`, `.` for a missing allele (#130)
+- Locus status from all rows of a locus, in `STR_LOCUS_STATUS` with a `STR_LOCUS_REASON`, and per sample in the `STR_SAMPLE_STATUS` and `STR_ALLELES_CALLED` FORMAT fields. A locus with alleles that are not called is `missing` rather than `normal`, and an autosomal recessive (AR) locus with one expanded and one normal allele is `carrier`. X-linked recessive (XR) loci are assessed as dominant, so that e.g. a female FMR1 premutation keeps its status (#131)
 ### Changed
 - Write list catalog annotations as comma-separated INFO values, declared `Number=.`: `PathologicStruc` (now `Type=Integer`, e.g. `0,1,2,6` instead of `[0, 1, 2, 6]`) and `InheritanceMode` (#125)
 - Percent-encode catalog annotation INFO values (`urllib.parse.quote`), e.g. `SourceDisplay=GeneReviews%20Internet%202019-11-07` (#125)
+- `RankScore` follows the locus status, so all rows of a locus share it, e.g. a row with a normal allele ranks as a full mutation found on another row of the locus (#131)
 ### Fixed
 - Stop annotating the `Struc` catalog key, a leftover written without an INFO header and duplicating TRGT `STRUC` (#125)
 - Keep per allele FORMAT values, e.g. TRGT `MC` and `AL`, in GT order when splitting multi-ALT records, e.g. `MC=25,.` for GT `1/.`, and keep reference allele values (#130)
